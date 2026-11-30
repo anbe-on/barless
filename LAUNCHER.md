@@ -44,7 +44,6 @@ Hyprland: `no_anim` layer rules for `barless-indicator` (already) and `barless-m
     calculator=true              (type 2+2*3, (12+3)^2, sqrt(81) ... : Enter copies the result with wl-copy)
     bin_dirs=~/.local/share/omarchy/bin:$PATH   (where programs are listed from; $PATH = all your PATH folders)
     open_speed=1.0               (2 = the whole opening twice as fast, on top of the [dashboard] expand_ms etc.)
-    corner_px=3                  (the four dots on the selected row)
     alpha=0.65              background opacity while it is the launcher (replaces [dashboard] card_alpha, e.g. 0.35 on the plain card). 0 = same as the card
     [launcher:entry:name]   your own entry: label=..., cmd=...  (hide=true to switch it off)
 
@@ -76,3 +75,22 @@ the top right, the card's elements fade in one by one, then the search box and t
 - `> any command --with args` (or `known-program args`) shows a "Run:" row on top.
 - Maths shows a `= result` row on top; Enter copies it. No units or currencies.
 - Both are plain text work at the moment you type: nothing runs in the background.
+
+## Styling
+
+Static looks are CSS (`~/.config/barless/style.css`): the four corner dots and the dots between rows
+(`#llist row`, `#llist row:selected` use multi-layer `background-image`), and the scrollbar
+(`#lscroll scrollbar slider`, `trough`). Only motion stays in code: the sliding accent bar, marquee, clock.
+To turn the dots off: `#llist row, #llist row:selected { background-image: none; }`.
+
+Two example styles in `styles/`, copy one over `style.css` or take parts:
+- `sharp.css`: square corners with the dotted marks (the original look).
+- `rounded.css`: soft 8px corners, thin border.
+
+### The stage window
+
+The launcher and the card draw in a screen-sized window of their own (`barless-menu` / `barless-card`), created when they open and
+destroyed when they close. The indicator window is never resized, moved or hidden by them: its row is only dimmed while the stage is up,
+and a picture of it rides on the shape. So the shape grows out of the indicator and shrinks back onto it, and the hand-off at the end is
+between two identical pictures (no blank gap, no resize of a visible window). The indicator keeps its normal selectors
+(`window#indicator > box > box` works).

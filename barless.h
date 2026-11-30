@@ -2,6 +2,7 @@
 #define BARLESS_H
 
 #include <gtk/gtk.h>
+#include <math.h>
 #include <gtk-layer-shell/gtk-layer-shell.h>
 
 /* ---- common.c: config, css, sensor readers ------------------------- */
@@ -87,6 +88,15 @@ void  morph_init(Morph *m, GtkWidget *stage, void (*frame)(gpointer, gboolean), 
 void  morph_jump(Morph *m, MRect r);               /* put the shape there at once */
 void  morph_go(Morph *m, MRect to);                /* spring to it (may be called again while moving: it keeps its speed) */
 MRect morph_rect(const Morph *m);
+static inline double mrect_dist(MRect a, MRect b) {   /* how far apart two rectangles are: the largest edge difference, in px */
+    double d = fabs(a.x - b.x);
+    d = MAX(d, fabs(a.y - b.y));
+    d = MAX(d, fabs(a.x + a.w - b.x - b.w));
+    return MAX(d, fabs(a.y + a.h - b.y - b.h));
+}
+/* how far along the way from the indicator to the panel/card (0 = on the indicator, 1 = arrived) */
+static inline double mrect_frac(MRect r, MRect ind, double total) { return CLAMP(mrect_dist(r, ind) / MAX(total, 1.0), 0.0, 1.0); }
+#define MORPH_XF 48.0                                   /* the panel look and the indicator look swap over this many px of travel */
 void  morph_stop(Morph *m);
 void  morph_draw_shape(GtkWidget *style, cairo_t *cr, MRect r);   /* background + frame of `style`'s CSS box at r */
 

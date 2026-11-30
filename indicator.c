@@ -420,16 +420,33 @@ void indicator_collapse(GtkWidget *card) {
     restore_indicator();
 }
 
-/* ---- launcher: the window covers the screen while it is open, the indicator row travels across it ---- */
-/* While the row is in a stage it sits in a wrapper named "indicator": the stage's window is renamed (window#launcher, so #indicator
-   rules do not hit the panel), and the row's own rules (#indicator label ...) still need an ancestor with that name, or its text
-   would turn plain white. */
-static GtkWidget *rowwrap = NULL;
-GtkWidget *indicator_row(void) { return rowwrap ? rowwrap : row; }
-void indicator_recheck(void) { schedule_recheck(150); }
-
+/* ---- launcher / card stage ----
+ * The stage lives in a window of its own (swin, screen-sized). The indicator window is never resized, moved or hidden by it:
+ * its row is just dimmed, and a picture of it (snap) rides on the shape. So the shape grows out of the indicator and shrinks
+ * back onto it, and the hand-off at the end is between two identical pictures. */
+static GtkWidget *swin = NULL, *snap = NULL;
+static cairo_surface_t *snap_surf = NULL;
+static guint a_hide_id = 0;
 static gboolean row_dim = FALSE;
+
+GtkWidget *indicator_row(void) { return snap ? snap : row; }
+void indicator_recheck(void) { schedule_recheck(150); }
 gboolean indicator_row_dim(void) { return row_dim; }
+
+static gboolean a_hide(gpointer d);
+static gboolean snap_shown = FALSE;
+static gboolean snap_draw(GtkWidget *w, cairo_t *cr, gpointer d) {
+    (void)w; (void)d;
+    if (!snap_shown) {                                     /* the picture is on its way to the screen: the real row steps out a frame later (shorter overlap than any fixed delay) */
+        snap_shown = TRUE;
+        if (!row_dim && !a_hide_id) a_hide_id = g_timeout_add(20, a_hide, NULL);
+    }
+    if (snap_surf) { cairo_set_source_surface(cr, snap_surf, 0, 0); cairo_paint(cr); }
+    return TRUE;
+}
+
+static gboolean a_hide(gpointer d) { (void)d; a_hide_id = 0; if (row) gtk_widget_set_opacity(row, 0.0); return G_SOURCE_REMOVE; }
+
 static GtkWidget *stage_begin(gboolean card, GtkWidget *stage, int *mw, int *mh, int *x0, int *y0, int *rw, int *rh) {
     GdkDisplay *d = gdk_display_get_default();
     GdkWindow *gw = gtk_widget_get_window(win);
@@ -442,38 +459,71 @@ static GtkWidget *stage_begin(gboolean card, GtkWidget *stage, int *mw, int *mh,
     if (reveal_id) { g_source_remove(reveal_id); reveal_id = 0; }
     if (dodge_id) { g_source_remove(dodge_id); dodge_id = 0; }
     gboolean was_dodged = dodged;
-    dodged = FALSE;
-    gtk_widget_set_opacity(row, row_dim ? 0.0 : 1.0);
+    if (was_dodged) {                                      /* it was stepping aside: back to its corner (its row is dimmed anyway) */
+        dodged = FALSE;
+        gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+        apply_margins();
+    }
     gtk_widget_show(win);
+    gtk_widget_set_opacity(row, row_dim ? 0.0 : 1.0);
+    GtkAllocation ra;
+    gtk_widget_get_allocation(row, &ra);
     int nat = 0, nath = 0;
     gtk_widget_get_preferred_width(row, NULL, &nat);
     gtk_widget_get_preferred_height(row, NULL, &nath);
+    if (ra.width > 1 && ra.height > 1) { nat = ra.width; nath = ra.height; }
     *rw = nat; *rh = nath;
     int mr = gtk_layer_get_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT);
     *x0 = was_dodged ? (g.width - nat) / 2 : g.width - mr - nat;
     *y0 = gtk_layer_get_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP);
     expanded = TRUE;
-    rowwrap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_set_name(rowwrap, "indicator");
-    g_object_ref(row);
-    gtk_container_remove(GTK_CONTAINER(root), row);
-    gtk_container_add(GTK_CONTAINER(rowwrap), row);
-    g_object_unref(row);
-    gtk_fixed_put(GTK_FIXED(stage), rowwrap, *x0, *y0);
-    gtk_widget_show(rowwrap);
+
+    /* a picture of the indicator row, exactly as it looks now */
+    if (snap_surf) { cairo_surface_destroy(snap_surf); snap_surf = NULL; }
+    int sf = gtk_widget_get_scale_factor(win);
+    snap_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, nat * sf, nath * sf);
+    cairo_surface_set_device_scale(snap_surf, sf, sf);
+    if (!row_dim && !(ra.width > 1 && gtk_widget_get_mapped(row))) row_dim = TRUE;   /* not on screen yet (the card opened at start-up): nothing to picture */
+    if (!row_dim) {
+        gtk_widget_size_allocate(row, &ra);                /* clears a pending relayout (text changed a moment ago), or drawing it complains */
+        cairo_t *cr = cairo_create(snap_surf);
+        cairo_translate(cr, -ra.x, -ra.y);
+        gtk_widget_draw(row, cr);
+        cairo_destroy(cr);
+    }
+    snap = gtk_drawing_area_new();
+    gtk_widget_set_size_request(snap, nat, nath);
+    g_signal_connect(snap, "draw", G_CALLBACK(snap_draw), NULL);
+    gtk_fixed_put(GTK_FIXED(stage), snap, *x0, *y0);
+    gtk_widget_show(snap);
+
+    swin = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_widget_set_name(swin, card ? "dashboard" : "launcher");
+    gtk_layer_init_for_window(GTK_WINDOW(swin));
+    gtk_layer_set_layer(GTK_WINDOW(swin), card ? GTK_LAYER_SHELL_LAYER_BOTTOM : GTK_LAYER_SHELL_LAYER_OVERLAY);
+    gtk_layer_set_namespace(GTK_WINDOW(swin), card ? "barless-card" : "barless-menu");
+    gtk_layer_set_keyboard_mode(GTK_WINDOW(swin), card ? GTK_LAYER_SHELL_KEYBOARD_MODE_NONE : GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE);
+    gtk_layer_set_anchor(GTK_WINDOW(swin), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+    gtk_layer_set_anchor(GTK_WINDOW(swin), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+    gtk_layer_set_anchor(GTK_WINDOW(swin), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+    gtk_layer_set_anchor(GTK_WINDOW(swin), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
+    gtk_layer_set_exclusive_zone(GTK_WINDOW(swin), -1);
+    GdkVisual *vis = gdk_screen_get_rgba_visual(gtk_widget_get_screen(swin));
+    if (vis) gtk_widget_set_visual(swin, vis);
     gtk_widget_set_size_request(stage, g.width, g.height);
-    gtk_box_pack_start(GTK_BOX(root), stage, TRUE, TRUE, 0);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
-    gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, 0);
-    gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT, 0);
-    gtk_layer_set_exclusive_zone(GTK_WINDOW(win), -1);
-    gtk_layer_set_layer(GTK_WINDOW(win), card ? GTK_LAYER_SHELL_LAYER_BOTTOM : GTK_LAYER_SHELL_LAYER_OVERLAY);
-    gtk_layer_set_keyboard_mode(GTK_WINDOW(win), card ? GTK_LAYER_SHELL_KEYBOARD_MODE_NONE : GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE);
-    if (card) gtk_widget_set_name(win, "dashboard");
-    set_input(TRUE);
-    return win;
+    gtk_container_add(GTK_CONTAINER(swin), stage);
+    if (card) {                                            /* clicks only where the card is: indicator_card_input() */
+        cairo_region_t *empty = cairo_region_create();
+        gtk_widget_input_shape_combine_region(swin, empty);
+        cairo_region_destroy(empty);
+    }
+    gtk_widget_realize(swin);
+    gtk_widget_show(swin);
+
+    set_input(FALSE);                                      /* the dimmed indicator takes no clicks meanwhile */
+    if (a_hide_id) { g_source_remove(a_hide_id); a_hide_id = 0; }
+    snap_shown = FALSE;
+    return swin;
 }
 GtkWidget *indicator_overlay_begin(GtkWidget *stage, int *mw, int *mh, int *x0, int *y0, int *rw, int *rh) {
     return stage_begin(FALSE, stage, mw, mh, x0, y0, rw, rh);
@@ -484,34 +534,53 @@ GtkWidget *indicator_card_begin(GtkWidget *stage, int *mw, int *mh, int *x0, int
     return stage_begin(TRUE, stage, mw, mh, x0, y0, rw, rh);
 }
 void indicator_card_input(int x, int y, int w, int h) {
-    if (!win) return;
+    if (!swin) return;
     cairo_rectangle_int_t r = { x, y, MAX(1, w), MAX(1, h) };
     cairo_region_t *reg = cairo_region_create_rectangle(&r);
-    gtk_widget_input_shape_combine_region(win, reg);
+    gtk_widget_input_shape_combine_region(swin, reg);
     cairo_region_destroy(reg);
 }
-void indicator_overlay_name(void) { gtk_widget_set_name(win, "launcher"); }   /* the row stays; only the CSS name changes */
+void indicator_overlay_name(void) { if (swin) gtk_widget_set_name(swin, "launcher"); }
 
 void indicator_overlay_arrived(void) {                     /* the row reached the middle: it is replaced by the panel */
-    gtk_widget_set_name(win, "launcher");                  /* CSS: window#launcher, so #indicator rules do not hit the panel */
-    gtk_widget_hide(indicator_row());
+    if (swin) gtk_widget_set_name(swin, "launcher");
+    if (snap) gtk_widget_hide(snap);
+}
+
+static gboolean drop_swin(gpointer w) {
+    gtk_widget_destroy(GTK_WIDGET(w));
+    if (snap_surf && !snap) { cairo_surface_destroy(snap_surf); snap_surf = NULL; }
+    return G_SOURCE_REMOVE;
 }
 
 void indicator_overlay_end(GtkWidget *stage) {
     expanded = FALSE;
-    g_object_ref(row);
-    gtk_container_remove(GTK_CONTAINER(rowwrap), row);
-    rowwrap = NULL;
-    gtk_widget_destroy(stage);                             /* the panel, the wrapper and everything in it */
-    gtk_box_pack_start(GTK_BOX(root), row, FALSE, FALSE, 0);
-    g_object_unref(row);
-    gtk_layer_set_keyboard_mode(GTK_WINDOW(win), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+    if (a_hide_id) { g_source_remove(a_hide_id); a_hide_id = 0; }
+    gboolean visible = !row_dim;
+    if (visible) gtk_widget_set_opacity(row, 1.0);         /* identical to the picture that was on the shape: nothing changes on screen */
+    if (swin && snap && visible) {                         /* the panel goes now; the picture stays a moment longer, so the screen is never without the indicator while the real row gets drawn */
+        GtkWidget *hold = gtk_fixed_new();
+        int hx = 0, hy = 0;
+        gtk_container_child_get(GTK_CONTAINER(stage), snap, "x", &hx, "y", &hy, NULL);
+        g_object_ref(snap);
+        gtk_container_remove(GTK_CONTAINER(stage), snap);
+        gtk_widget_destroy(stage);
+        gtk_fixed_put(GTK_FIXED(hold), snap, hx, hy);
+        g_object_unref(snap);
+        gtk_container_add(GTK_CONTAINER(swin), hold);
+        gtk_widget_show(hold);
+        g_timeout_add(30, drop_swin, swin);
+        swin = NULL; snap = NULL;
+    } else if (swin) {
+        gtk_widget_destroy(swin); swin = NULL; snap = NULL;
+        if (snap_surf) { cairo_surface_destroy(snap_surf); snap_surf = NULL; }
+    }
     set_input(TRUE);
-    gtk_layer_set_exclusive_zone(GTK_WINDOW(win), 0);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, FALSE);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
-    restore_indicator();
+    if (!visible) {                                        /* it was not showing when the stage opened: fade it in */
+        gtk_widget_set_opacity(row, 0.0);
+        reveal_t0 = g_get_monotonic_time() - (gint64)reveal_delay * 1000;
+        if (!reveal_id) reveal_id = g_timeout_add(16, reveal_step, NULL);
+    }
 }
 
 /* `barless --launcher` sends SIGUSR1 to the running instance; the pid lives in $XDG_RUNTIME_DIR/barless.pid */
@@ -590,6 +659,14 @@ int indicator_run(void) {
                 "#indicator box { border-radius: %dpx; }\n", rad);
         }
         g_free(bg);
+
+        if (css_str[0]) {   /* config bg_alpha / radius: below style.css, so a rule in style.css (border-radius, background) wins */
+            GtkCssProvider *gp = gtk_css_provider_new();
+            gtk_css_provider_load_from_data(gp, css_str, -1, NULL);
+            gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(gp),
+                                                      GTK_STYLE_PROVIDER_PRIORITY_USER - 1);
+            css_str[0] = '\0';
+        }
 
         /* Battery color CSS override so both box (#battery) and arrow (#arrow) respect colors */
         char bat_css[512];

@@ -911,9 +911,6 @@ static gint64 ui_last = 0;
 static GdkRGBA col_accent = { 0.9, 0.3, 0.3, 1 };
 static int l_bar_pct = 45;
 static double l_speed = 1.0;
-static int l_corner = 3;
-static gint64 sb_t = 0;                                      /* the scrollbar: last time the list scrolled */
-static gboolean sb_ticking = FALSE;
 
 static gboolean sel_rect(double *y, double *h) {             /* the selected row, in the list's own coordinates */
     GtkListBoxRow *r = list ? gtk_list_box_get_selected_row(GTK_LIST_BOX(list)) : NULL;
@@ -928,67 +925,19 @@ static gboolean sel_rect(double *y, double *h) {             /* the selected row
     return TRUE;
 }
 
-static void dot(cairo_t *cr, double x, double y) { cairo_rectangle(cr, x, y, 2, 2); cairo_fill(cr); }
-
-static gboolean list_draw_over(GtkWidget *w, cairo_t *cr, gpointer d) {
+static gboolean list_draw_over(GtkWidget *w, cairo_t *cr, gpointer d) {   /* only what moves: the accent bar. Corners, dots, scrollbar are CSS */
     (void)d;
-    GdkRGBA fg;
-    gtk_style_context_get_color(gtk_widget_get_style_context(w), GTK_STATE_FLAG_NORMAL, &fg);
-    double W = gtk_widget_get_allocated_width(w);
-    GList *kids = gtk_container_get_children(GTK_CONTAINER(w));
     double sy = 0, sh = 0;
-    gboolean have = sel_rect(&sy, &sh);
-    for (GList *k = kids; k; k = k->next) {                   /* a dot at each end of every row boundary: where one entry ends and the next begins */
-        GtkAllocation a;
-        gtk_widget_get_allocation(k->data, &a);
-        if (a.height <= 1) continue;
-        double op = gtk_widget_get_opacity(k->data);
-        gdk_cairo_set_source_rgba(cr, &(GdkRGBA){ fg.red, fg.green, fg.blue, 0.35 * op });
-        dot(cr, 0, a.y); dot(cr, W - 2, a.y);
-        if (!k->next) { dot(cr, 0, a.y + a.height - 2); dot(cr, W - 2, a.y + a.height - 2); }
-    }
-    g_list_free(kids);
-    if (have) {
+    if (sel_rect(&sy, &sh)) {
         GtkListBoxRow *r = gtk_list_box_get_selected_row(GTK_LIST_BOX(w));
         double op = gtk_widget_get_opacity(GTK_WIDGET(r));
         if (bar_snap) { bar_y = sy; bar_snap = FALSE; }
-        gdk_cairo_set_source_rgba(cr, &(GdkRGBA){ fg.red, fg.green, fg.blue, 0.9 * op });   /* the four corners of the chosen row */
-        double C = l_corner;                                   /* four bold dots */
-        cairo_rectangle(cr, 0, sy, C, C);             cairo_rectangle(cr, W - C, sy, C, C);
-        cairo_rectangle(cr, 0, sy + sh - C, C, C);    cairo_rectangle(cr, W - C, sy + sh - C, C, C);
-        cairo_fill(cr);
-        double bh = MAX(10.0, sh * l_bar_pct / 100.0);         /* the accent bar: short, in the middle of the left edge, and it slides */
+        double bh = MAX(10.0, sh * l_bar_pct / 100.0);         /* short, in the middle of the left edge, and it slides */
         gdk_cairo_set_source_rgba(cr, &(GdkRGBA){ col_accent.red, col_accent.green, col_accent.blue, op });
         cairo_rectangle(cr, 0, bar_y + (sh - bh) / 2, 3, bh);
         cairo_fill(cr);
     }
-    GtkAdjustment *adj = scroll ? gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll)) : NULL;
-    if (adj && gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj) > 1) {   /* the scrollbar: a thin square line, only while the list scrolls */
-        double age = (g_get_monotonic_time() - sb_t) / 1000.0;
-        double a = age < 700 ? 1.0 : age < 1000 ? 1.0 - (age - 700) / 300.0 : 0.0;
-        if (a > 0) {
-            double val = gtk_adjustment_get_value(adj), pg = gtk_adjustment_get_page_size(adj), up = gtk_adjustment_get_upper(adj);
-            double th = MAX(16.0, pg * pg / up), ty = val + (pg - th) * val / (up - pg);
-            gdk_cairo_set_source_rgba(cr, &(GdkRGBA){ fg.red, fg.green, fg.blue, 0.18 * a });
-            for (double y = val; y < val + pg; y += 4) cairo_rectangle(cr, W - 2, y, 2, 1);
-            cairo_fill(cr);
-            gdk_cairo_set_source_rgba(cr, &(GdkRGBA){ fg.red, fg.green, fg.blue, 0.6 * a });
-            cairo_rectangle(cr, W - 2, ty, 2, th);
-            cairo_fill(cr);
-        }
-    }
     return FALSE;
-}
-static gboolean sb_tick(GtkWidget *w, GdkFrameClock *fc, gpointer d) {
-    (void)fc; (void)d;
-    gtk_widget_queue_draw(w);
-    if ((g_get_monotonic_time() - sb_t) / 1000.0 > 1050) { sb_ticking = FALSE; return G_SOURCE_REMOVE; }
-    return G_SOURCE_CONTINUE;
-}
-static void on_vadj(GtkAdjustment *a, gpointer d) {
-    (void)a; (void)d;
-    sb_t = g_get_monotonic_time();
-    if (!sb_ticking && list) { sb_ticking = TRUE; gtk_widget_add_tick_callback(list, sb_tick, NULL, NULL); }
 }
 
 static void retarget_list(gboolean snap) {                  /* the list is as tall as its rows (up to the limit): fewer results, a shorter panel, eased */
@@ -1246,9 +1195,15 @@ static void draw_kid(GtkWidget *k, gpointer d) { gpointer *p = d; gtk_container_
 
 /* while the shape moves, the stage draws it (background + frame, anywhere on the screen); the panel only draws its content,
    clipped to the shape. When the shape has settled, the panel draws itself again. */
+static double mo_total = 1.0;
 static gboolean stage_draw(GtkWidget *w, cairo_t *cr, gpointer d) {
     (void)w; (void)d;
-    if (mo_on && panel) morph_draw_shape(panel, cr, morph_rect(&mo));
+    if (!(mo_on && panel)) return FALSE;
+    MRect r = morph_rect(&mo);
+    double a = NO_INDICATOR ? 1.0 : CLAMP(mrect_dist(r, (MRect){ rx0, ry0, row_w, row_h }) / MORPH_XF, 0.0, 1.0);   /* near the indicator the shape IS the indicator: its picture shows, the panel look is not there yet */
+    if (a < 1.0) cairo_push_group(cr);
+    morph_draw_shape(panel, cr, r);
+    if (a < 1.0) { cairo_pop_group_to_source(cr); cairo_paint_with_alpha(cr, a); }
     return FALSE;
 }
 
@@ -1292,10 +1247,11 @@ static void mo_frame(gpointer d, gboolean settled) {
     double T = MAX(60, morph_ms()), tm = (g_get_monotonic_time() - mo_t0) / 1000.0 * l_speed;
     MRect r = morph_rect(&mo);
     if (row) {
-        double o = closing ? 0.0 : (indicator_row_dim() ? 0.0 : 1.0 - ease_out(tm / (0.35 * T)));   /* no text flashes on the way back: the indicator comes back by itself */
+        if (!closing) mo_total = mrect_dist((MRect){ rx0, ry0, row_w, row_h }, (MRect){ mo.t[0], mo.t[1], mo.t[2] - mo.t[0], mo.t[3] - mo.t[1] });
+        double o = indicator_row_dim() ? 0.0 : 1.0 - CLAMP(mrect_frac(r, (MRect){ rx0, ry0, row_w, row_h }, mo_total) / 0.55, 0.0, 1.0);   /* the indicator's picture rides on the shape for the first half of the way and gives way to the panel; the same way back */
         gtk_widget_set_opacity(row, o);
         gtk_fixed_move(GTK_FIXED(stage), row, (int)(r.x + (r.w - row_w) / 2), (int)r.y);
-        if (!closing && o <= 0.0) gtk_widget_hide(row);
+        if (o <= 0.0) gtk_widget_hide(row); else gtk_widget_show(row);
     }
     if (closing) {
         mo_content_a = 1.0 - ease_out(tm / (0.3 * T));
@@ -1393,7 +1349,6 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *fc, gpointer d) {
 static void panel_close(void) {
     if (lstate == LS_CLOSED) return;
     lstate = LS_CLOSED;
-    sb_ticking = FALSE;
     morph_stop(&mo);
     mo_on = FALSE; closing = FALSE;
     if (dmenu_mode) {                                        /* the process ends: print the result and go */
@@ -1437,11 +1392,15 @@ static void launcher_css(void) {
         "#lpanel { background-color: alpha(@background, 0.65); padding: 14px 16px; }\n"
         "#lentry { background-image: none; background-color: alpha(@foreground, 0.06); border: none; border-radius: 0; box-shadow: none;"
         "         padding: 8px 10px; min-height: 22px; color: @foreground; caret-color: @foreground; }\n"
-        "#llist, #llist row { background-color: transparent; background-image: none; }\n"
+        "#llist, #llist row { background-color: transparent; }\n"
         "#llist row { padding: 5px 12px; color: alpha(@foreground, 0.75); }\n"
-        /* the selected row: a darker plate; the corner marks and the sliding accent bar are drawn by the list itself */
+        /* the selected row: a darker plate; corner marks, dots and scrollbar are css; the sliding accent bar is drawn by the list */
         "#llist { color: @foreground; }\n"
-        "#llist row:selected { color: @foreground; background-color: alpha(black, 0.35); }\n"
+        "#llist row { background-image: linear-gradient(alpha(@foreground, 0.35), alpha(@foreground, 0.35)), linear-gradient(alpha(@foreground, 0.35), alpha(@foreground, 0.35)); background-size: 2px 2px; background-position: left top, right top; background-repeat: no-repeat; }\n"
+        "#llist row:selected { color: @foreground; background-color: alpha(@foreground, 0.09); background-image: linear-gradient(alpha(@foreground, 0.9), alpha(@foreground, 0.9)), linear-gradient(alpha(@foreground, 0.9), alpha(@foreground, 0.9)), linear-gradient(alpha(@foreground, 0.9), alpha(@foreground, 0.9)), linear-gradient(alpha(@foreground, 0.9), alpha(@foreground, 0.9)); background-size: 3px 3px; background-position: left top, right top, left bottom, right bottom; background-repeat: no-repeat; }\n"
+        "#lscroll scrollbar { background: none; border: none; min-width: 3px; }\n"
+        "#lscroll scrollbar trough { background-color: alpha(@foreground, 0.08); border: none; min-width: 2px; border-radius: 0; }\n"
+        "#lscroll scrollbar slider { background-color: alpha(@foreground, 0.55); border: none; min-width: 2px; min-height: 20px; border-radius: 0; }\n"
         "#lpreview { background-color: alpha(@foreground, 0.05); }\n"
         ".lkind { color: alpha(@foreground, 0.35); font-size: 11px; }\n", accent);
     g_free(accent);
@@ -1463,7 +1422,6 @@ static void panel_close_soft(void) {                         /* Esc, a click out
         morph_jump(&mo, (MRect){ a.x, a.y, a.width, a.height });
         mo_on = TRUE;
     }
-    gtk_widget_hide(indicator_row());
     morph_go(&mo, (MRect){ rx0, ry0, row_w, row_h });
 }
 
@@ -1514,8 +1472,7 @@ static void panel_build(void) {
     gtk_box_pack_start(GTK_BOX(panel), entry, FALSE, FALSE, 0);
     scroll = gtk_scrolled_window_new(NULL, NULL);
     gtk_widget_set_name(scroll, "lscroll");
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_EXTERNAL);   /* no stock scrollbar: list_draw_over draws a thin one */
-    g_signal_connect(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll)), "value-changed", G_CALLBACK(on_vadj), NULL);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);   /* the stock scrollbar, styled in css (scrollbar slider) */
     gtk_widget_set_size_request(scroll, -1, rows_cfg * 34);
     list = gtk_list_box_new();
     gtk_widget_set_name(list, "llist");
@@ -1559,7 +1516,6 @@ static void read_cfg(void) {
     l_calc = cfg_bool("launcher", "calculator", TRUE);
     l_runner = cfg_bool("launcher", "runner", TRUE);
     l_speed = CLAMP(cfg_dbl("launcher", "open_speed", 1.0), 0.5, 10.0);
-    l_corner = CLAMP(cfg_int("launcher", "corner_px", 3), 2, 8);
     l_bar_pct = CLAMP(cfg_int("launcher", "bar_height_percent", 45), 10, 100);
     travel_ms = MAX(0, cfg_int("launcher", "travel_ms", 180));
     expand_ms = MAX(1, cfg_int("launcher", "expand_ms", 120));

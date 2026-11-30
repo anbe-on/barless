@@ -1068,9 +1068,15 @@ static int c_width = 380, c_margin = 12, c_margin_top = 12, c_interval = 5;
 static void card_open_now(void);
 static gboolean card_finish(gpointer d);
 
+static double c_total = 1.0;
 static gboolean cstage_draw(GtkWidget *w, cairo_t *cr, gpointer d) {
     (void)w; (void)d;
-    if (cmo_on && card_w) morph_draw_shape(card_w, cr, morph_rect(&cmo));
+    if (!(cmo_on && card_w)) return FALSE;
+    MRect r = morph_rect(&cmo);
+    double a = CLAMP(mrect_dist(r, (MRect){ c_rx0, c_ry0, c_rw, c_rh }) / MORPH_XF, 0.0, 1.0);
+    if (a < 1.0) cairo_push_group(cr);
+    morph_draw_shape(card_w, cr, r);
+    if (a < 1.0) { cairo_pop_group_to_source(cr); cairo_paint_with_alpha(cr, a); }
     return FALSE;
 }
 
@@ -1081,10 +1087,11 @@ static void cmo_frame(gpointer d, gboolean settled) {
     GtkWidget *row = indicator_row();
     double T = MAX(60, morph_ms()), tm = (g_get_monotonic_time() - cmo_t0) / 1000.0;
     MRect r = morph_rect(&cmo);
-    double o = c_closing ? 0.0 : (indicator_row_dim() ? 0.0 : 1.0 - ease_out(tm / (0.35 * T)));   /* no text flashes on the way back */
+    if (!c_closing) c_total = mrect_dist((MRect){ c_rx0, c_ry0, c_rw, c_rh }, (MRect){ cmo.t[0], cmo.t[1], cmo.t[2] - cmo.t[0], cmo.t[3] - cmo.t[1] });
+    double o = indicator_row_dim() ? 0.0 : 1.0 - CLAMP(mrect_frac(r, (MRect){ c_rx0, c_ry0, c_rw, c_rh }, c_total) / 0.55, 0.0, 1.0);   /* the indicator's picture rides on the shape for the first half of the way and gives way to the card; the same way back */
     gtk_widget_set_opacity(row, o);
     gtk_fixed_move(GTK_FIXED(cstage), row, (int)(r.x + (r.w - c_rw) / 2), (int)r.y);
-    if (!c_closing && o <= 0.0) gtk_widget_hide(row);
+    if (o <= 0.0) gtk_widget_hide(row); else gtk_widget_show(row);
     if (c_closing) {
         cmo_content_a = 1.0 - ease_out(tm / (0.3 * T));
         gtk_widget_queue_draw(card_w);
@@ -1289,7 +1296,6 @@ void card_close(void) {
                 morph_jump(&cmo, (MRect){ a.x, a.y, a.width, a.height });
                 cmo_on = TRUE;
             }
-            gtk_widget_hide(indicator_row());
             morph_go(&cmo, (MRect){ c_rx0, c_ry0, c_rw, c_rh });
         } else if (!finish_src) finish_src = g_idle_add(card_finish, NULL);   /* no reverse film: the indicator just pops back */
         break;

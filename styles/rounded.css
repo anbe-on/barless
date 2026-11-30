@@ -1,0 +1,96 @@
+/* rounded.css: the usual soft-corner rice look, 8px radius, nothing loud.
+   Copy over ~/.config/barless/style.css, or paste the parts you like.
+   Colours come from @foreground / @background / @selected-text / @border,
+   so define those four above this (Omarchy's theme does it already). */
+
+/* Same colour file your waybar imports, so @foreground / @background follow the theme.
+   The two lines before it are only a fallback if that file is missing. */
+@define-color foreground #dcd7ba;
+@define-color background #16161d;
+@import "../omarchy/current/theme/waybar.css";
+@import "../omarchy/current/theme/walker.css";
+
+* {
+  font-family: "GeistMono Nerd Font", monospace;
+  font-size: 13px;
+}
+
+/* ============ always-on indicator ============
+   Transparent window = those pixels stay off on an OLED. Keep colours dim. */
+window#indicator { background-color: transparent; }
+window#indicator, #indicator, #indicator box, #indicator label {
+  font-family: "GeistMono Nerd Font", monospace;
+  font-size: 12px;
+}
+#indicator box {
+  background-color: alpha(@background, 0.6);
+  border: 1px solid alpha(@border, 0.6);
+  border-radius: 8px;
+  padding: 2px 8px;
+}
+#indicator label { color: alpha(@foreground, 0.55); margin: 0 5px; }
+#indicator #time { color: alpha(@foreground, 0.65); }
+#indicator #arrow {
+  font-family: "GeistMono Nerd Font", monospace;
+  font-size: 12px;
+}
+
+/* the battery square: its colour is the state colour; size = min-width/min-height */
+#battery, #battery.ok                  { min-width: 11px; min-height: 11px; color: #4f7a52; }
+#battery.mid                           { color: #8f7a3a; }
+#battery.low                           { color: #a55555; }
+/* the arrow indicator glyph: */
+#arrow, #indicator #arrow, #arrow.ok, #indicator #arrow.ok { color: #4f7a52; }
+#arrow.mid, #indicator #arrow.mid                         { color: #8f7a3a; }
+#arrow.low, #indicator #arrow.low                         { color: #a55555; }
+#watts.mid, #indicator #watts.mid                         { color: #8f7a3a; }
+#watts.low, #indicator #watts.low                         { color: #a55555; }
+
+#temp.warm { color: #8f7a3a; }
+#temp.hot  { color: #a55555; }
+
+/* ============ dashboard (empty workspace) ============ */
+window#dashboard { background-color: transparent; }
+#panel { padding: 0; }
+
+.card, #lpanel {
+  background-color: alpha(@background, 0.78);
+  border: 1px solid alpha(@border, 0.6);
+  border-radius: 8px;
+  background-image: none;
+}
+.card { padding: 14px 16px; }
+
+/* the launcher */
+#lentry {
+  background-color: alpha(@foreground, 0.07);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+#llist row { border-radius: 6px; background-image: none; }
+#llist row:selected {
+  background-color: alpha(@foreground, 0.12);
+  background-image: none;
+}
+#lpreview { border-radius: 8px; }
+
+/* the stock scrollbar, as a soft line */
+#lscroll scrollbar trough { background-color: transparent; border-radius: 4px; }
+#lscroll scrollbar slider { background-color: alpha(@foreground, 0.35); border-radius: 4px; }
+
+/* ------------------------------------------------------------------ */
+/* Stats & Charts inside Cards                                        */
+/* ------------------------------------------------------------------ */
+#bigclock { font-size: 64px; color: alpha(@foreground, 0.55); }
+.stat-key { color: alpha(@foreground, 0.45); }
+.stat-val { color: @foreground; }
+button.action {
+  background-image: none; box-shadow: none; text-shadow: none; border: none;
+  border-radius: 6px; padding: 6px 0; color: @foreground;
+  background-color: alpha(@foreground, 0.07);
+}
+button.action:hover { background-color: alpha(@foreground, 0.14); }
+
+/* volume / brightness bars: the same soft ends */
+scale.slider trough,
+scale.slider highlight { border-radius: 6px; }
