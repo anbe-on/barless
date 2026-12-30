@@ -30,6 +30,7 @@ int         temp_read(void);                     /* deg C, -1 when there is no s
 const char *temp_sensor_path(void);
 int         cpu_read(void);                      /* % since the previous call */
 void        net_read(double *down_bps, double *up_bps);   /* since the previous call */
+void        net_read_slot(int slot, double *down_bps, double *up_bps);   /* same, own counters per slot (0 card, 1 indicator) */
 void        fmt_speed(double bps, char *out, size_t len);
 
 /* ---- indicator.c ---------------------------------------------------- */

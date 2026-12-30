@@ -113,6 +113,8 @@ typedef struct {
     int dot, fog;              /* this card's own halftone settings (default: the shared ones) */
     double sharp;
     gboolean stagger;
+    int shape;                 /* 0 circle, 1 square, 2 diamond */
+    double size;               /* dot size at full coverage, as a fraction of the step */
     char **skip;
     int index;                 /* position in the card, for the staggered fade */
     GPtrArray *elems;          /* the things inside that fade in one after another */
@@ -123,6 +125,9 @@ static char *ht_sections_s = NULL;
 static int ht_dot = 5, ht_fog = 6;
 static double ht_sharp = 0.0;
 static gboolean ht_stagger = TRUE;
+static int ht_shape = 0;
+static double ht_size = 0.57;
+static int shape_parse(const char *s) { return !g_ascii_strcasecmp(s, "square") ? 1 : !g_ascii_strcasecmp(s, "diamond") ? 2 : 0; }
 
 static double ease_out(double t) { t = CLAMP(t, 0.0, 1.0); return 1.0 - pow(1.0 - t, 3.0); }
 
@@ -226,11 +231,19 @@ static void card_halftone(Section *c, cairo_t *cr, int W, int H) {
             gsize o = (gsize)iy * PW + ix;
             int a = P[0][o];
             double cov = MIN(1.0, a / 255.0 * 1.5);
-            double rad = step * 0.57 * sqrt(cov);
+            double rad = step * c->size * sqrt(cov);
             if (cov < 0.05 || rad < 0.5 * sf) continue;
             cairo_set_source_rgb(cr, MIN(1.0, (double)P[1][o] / a), MIN(1.0, (double)P[2][o] / a),
                                      MIN(1.0, (double)P[3][o] / a));
-            cairo_arc(cr, x, y, rad, 0, 2 * G_PI);
+            if (c->shape == 1) {                            /* square: snapped to whole device pixels so the edges stay crisp */
+                double sd = MAX(1.0, floor(rad * 2 + 0.5)), x0 = floor(x - sd / 2 + 0.5), y0 = floor(y - sd / 2 + 0.5);
+                cairo_rectangle(cr, x0, y0, sd, sd);
+            } else if (c->shape == 2) {                     /* diamond */
+                cairo_move_to(cr, x, y - rad * 1.3); cairo_line_to(cr, x + rad * 1.3, y);
+                cairo_line_to(cr, x, y + rad * 1.3); cairo_line_to(cr, x - rad * 1.3, y);
+                cairo_close_path(cr);
+            } else
+                cairo_arc(cr, x, y, rad, 0, 2 * G_PI);
             cairo_fill(cr);
         }
     }
@@ -287,6 +300,12 @@ static void section_new(GtkWidget *w, const char *name) {
     c->fog = CLAMP(cfg_int("dashboard", CK("fog"), ht_fog), 0, 30);
     c->sharp = CLAMP(cfg_dbl("dashboard", CK("sharp"), ht_sharp), 0.0, 1.0);
     c->stagger = cfg_bool("dashboard", CK("stagger"), ht_stagger);
+    c->size = CLAMP(cfg_dbl("dashboard", CK("size"), ht_size), 0.1, 1.0);
+    {
+        char *sh = cfg_str("dashboard", CK("shape"), NULL);
+        c->shape = sh ? shape_parse(sh) : ht_shape;
+        g_free(sh);
+    }
     char *sk = cfg_str("dashboard", CK("skip"), NULL);
     #undef CK
     c->skip = sk ? g_strsplit_set(sk, ", ", -1) : g_strdupv(ht_skip);
@@ -910,6 +929,7 @@ static void fmt_rate(double bps, char *out, size_t len) {
     else snprintf(out, len, "%.0f%c", v, u[i]);
 }
 
+static gboolean stats_spread = FALSE;                   /* stats_align=spread */
 static GtkWidget *stat_item(GtkWidget *flow, const char *key, const char *label, GtkWidget **val) {
     GtkWidget *item = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     char cls[48];
@@ -922,18 +942,29 @@ static GtkWidget *stat_item(GtkWidget *flow, const char *key, const char *label,
     }
     *val = gtk_label_new("-");
     gtk_label_set_xalign(GTK_LABEL(*val), 0.0f);
+    if (stats_spread) {                                       /* equal slices, the text centred in its own slice: no reserved gap at the end */
+        gtk_label_set_xalign(GTK_LABEL(*val), 0.5f);
+        gtk_label_set_width_chars(GTK_LABEL(*val), !strcmp(key, "net") ? 12 : !strcmp(key, "temp") ? 3 : !strcmp(key, "battery") ? 0 : 4);
+    } else
     gtk_label_set_width_chars(GTK_LABEL(*val), !strcmp(key, "net") ? 12 : !strcmp(key, "battery") ? 12 : !strcmp(key, "temp") ? 3 : 4);   /* constant width: no jumping */
     gtk_style_context_add_class(gtk_widget_get_style_context(*val), "stat-val");
     gtk_style_context_add_class(gtk_widget_get_style_context(*val), cls);
     gtk_box_pack_start(GTK_BOX(item), *val, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(flow), item, FALSE, FALSE, 0);
+    if (stats_spread) { gtk_widget_set_halign(item, GTK_ALIGN_CENTER); gtk_box_pack_start(GTK_BOX(flow), item, TRUE, TRUE, 0); }
+    else gtk_box_pack_start(GTK_BOX(flow), item, FALSE, FALSE, 0);
     return item;
 }
 
 /* [dashboard] stats=cpu,temp,net,battery  (order = order shown, leave one out to hide it) */
 static GtkWidget *stats_build(void) {
     GtkWidget *flow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, MAX(0, cfg_int("dashboard", "stats_gap", 16)));   /* one line */
-    gtk_widget_set_halign(flow, align_cfg("stats_align", "left"));
+    {
+        char *sa = cfg_str("dashboard", "stats_align", "left");
+        stats_spread = !g_ascii_strcasecmp(sa, "spread");
+        g_free(sa);
+    }
+    if (stats_spread) { gtk_box_set_homogeneous(GTK_BOX(flow), TRUE); gtk_widget_set_halign(flow, GTK_ALIGN_FILL); }
+    else gtk_widget_set_halign(flow, align_cfg("stats_align", "left"));
     w_cpu = w_temp = w_net = w_bat = NULL;
     char *stats_s = cfg_str("dashboard", "stats", "cpu,temp,net,battery");
     char **stats = g_strsplit_set(stats_s, ", ", -1);
@@ -1334,6 +1365,10 @@ void card_init(void) {
         ht_fog = CLAMP(cfg_int("dashboard", "halftone_fog", cfg_int("dashboard", "clock_fog", 6)), 0, 30);
         ht_sharp = CLAMP(cfg_dbl("dashboard", "halftone_sharp", cfg_dbl("dashboard", "clock_sharp", 0.0)), 0.0, 1.0);
         ht_stagger = cfg_bool("dashboard", "halftone_stagger", cfg_bool("dashboard", "clock_stagger", TRUE));
+        char *sh = cfg_str("dashboard", "halftone_shape", "circle");
+        ht_shape = shape_parse(sh);
+        g_free(sh);
+        ht_size = CLAMP(cfg_dbl("dashboard", "halftone_size", 0.57), 0.1, 1.0);
     }
 
     /* corner radius from config (lower priority than style.css, so the CSS can still override) */

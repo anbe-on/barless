@@ -418,6 +418,10 @@ static GtkWidget *host = NULL;           /* the toplevel: the indicator's window
 static GtkWidget *stage = NULL, *panel = NULL, *entry = NULL, *list = NULL, *scroll = NULL;
 static int rows_cfg = 9, panel_w = 560, panel_top = 22, max_results = 40;
 static int mon_w = 1920, mon_h = 1080, panel_x = 0, panel_y = 0;
+static int drag_dx = 0, drag_dy = 0;                         /* where the user dragged the panel to, from its default place; kept until barless restarts */
+static gboolean l_drag = TRUE, dragging = FALSE;
+static double drag_x0, drag_y0; static int drag_px0, drag_py0;
+#define PANEL_X(w) ((mon_w - (w)) / 2 + drag_dx)
 static double p_reveal = 1.0;
 typedef enum { LS_CLOSED, LS_TRAVEL, LS_OPEN } LState;
 static LState lstate = LS_CLOSED;
@@ -735,10 +739,26 @@ static void list_fill(void) {
     char *q = g_utf8_strdown(qraw, -1);
     g_strstrip(q);
     size_t ql = strlen(q);
+    /* "@app fire": only one kind of entry. @app  @setting  @command (@program)  -- a prefix of the word is enough (@s, @cmd) */
+    int only = -1;
+    if (q[0] == '@' && !dmenu_mode && !pmode) {
+        static const struct { const char *name; int kind; } kinds[] = {
+            { "app", K_APP }, { "setting", K_SET }, { "command", K_BIN }, { "cmd", K_BIN }, { "program", K_BIN }, { "bin", K_BIN } };
+        char *sp = strchr(q, ' ');
+        size_t wl = sp ? (size_t)(sp - q) - 1 : ql - 1;
+        for (int pass = 0; pass < 2 && only < 0; pass++, wl = wl > 1 ? wl - 1 : 0)     /* 2nd pass: "@apps", "@settings", "@commands" */
+            for (guint k = 0; wl > 0 && k < G_N_ELEMENTS(kinds) && only < 0; k++)
+                if (wl <= strlen(kinds[k].name) && !strncmp(q + 1, kinds[k].name, wl)) only = kinds[k].kind;
+        if (only >= 0) {
+            char *rest = g_strdup(sp ? sp + 1 : "");
+            g_free(q); q = g_strstrip(rest); ql = strlen(q);
+        }
+    }
     g_ptr_array_set_size(shown, 0);
     GPtrArray *cand = g_ptr_array_new();
     for (guint n = 0; n < items->len; n++) {
         Item *i = g_ptr_array_index(items, n);
+        if (only >= 0 && !(i->kind == only || (only == K_SET && i->kind == K_PICK))) continue;
         if (ql == 0 && (dmenu_mode || pmode)) {
             i->score = 100000 - (int)n;                      /* dmenu: keep the order the script gave */
         } else if (ql == 0) {
@@ -752,7 +772,7 @@ static void list_fill(void) {
         }
         g_ptr_array_add(cand, i);
     }
-    if (ql > 0 && !dmenu_mode && !pmode) {
+    if (ql > 0 && only < 0 && !dmenu_mode && !pmode) {
         const char *qs = qraw;
         while (*qs == ' ') qs++;
         char *res = l_calc ? calc_try(qs) : NULL;
@@ -1060,7 +1080,7 @@ static void pv_stop(void) {
 
 static void panel_resize(int w) {
     gtk_widget_set_size_request(panel, w, -1);
-    panel_x = (mon_w - w) / 2;
+    panel_x = PANEL_X(w);
     gtk_fixed_move(GTK_FIXED(stage), panel, panel_x, panel_y);
 }
 
@@ -1188,7 +1208,45 @@ static gboolean on_press(GtkWidget *w, GdkEventButton *e, gpointer d) {
     int px = 0, py = 0;
     gtk_widget_translate_coordinates(panel, host, 0, 0, &px, &py);
     if (x < px || x > px + a.width || y < py || y > py + a.height) { panel_close_soft(); return TRUE; }
+    /* on an empty part of the panel (the press reached the window itself, no entry / row / button took it): drag; double click = back to the centre */
+    if (l_drag && e->button == 1 && lstate == LS_OPEN && !mo_on && e->window == gtk_widget_get_window(host)) {
+        if (e->type == GDK_2BUTTON_PRESS) {
+            drag_dx = drag_dy = 0;
+            panel_x = PANEL_X(panel_w);
+            panel_y = mon_h * panel_top / 100;
+            gtk_fixed_move(GTK_FIXED(stage), panel, panel_x, panel_y);
+            return TRUE;
+        }
+        if (e->type == GDK_BUTTON_PRESS) {
+            dragging = TRUE; drag_x0 = e->x_root; drag_y0 = e->y_root; drag_px0 = panel_x; drag_py0 = panel_y;
+            return TRUE;
+        }
+    }
     return FALSE;
+}
+
+static gboolean on_drag_motion(GtkWidget *w, GdkEventMotion *e, gpointer d) {
+    (void)w; (void)d;
+    if (!dragging || !panel || !stage || lstate != LS_OPEN || mo_on || closing) return FALSE;
+    GtkAllocation a;
+    gtk_widget_get_allocation(panel, &a);
+    int nx = drag_px0 + (int)(e->x_root - drag_x0), ny = drag_py0 + (int)(e->y_root - drag_y0);
+    nx = CLAMP(nx, 0, MAX(0, mon_w - a.width));
+    ny = CLAMP(ny, 0, MAX(0, mon_h - MIN(a.height, 80)));      /* a long list may hang over the bottom, the search box stays reachable */
+    if (nx == panel_x && ny == panel_y) return TRUE;
+    panel_x = nx; panel_y = ny;
+    drag_dx = nx - (mon_w - panel_w) / 2;
+    drag_dy = ny - mon_h * panel_top / 100;
+    gtk_fixed_move(GTK_FIXED(stage), panel, nx, ny);
+    last_act = g_get_monotonic_time();
+    return TRUE;
+}
+
+static gboolean on_drag_release(GtkWidget *w, GdkEventButton *e, gpointer d) {
+    (void)w; (void)d;
+    if (e->button != 1 || !dragging) return FALSE;
+    dragging = FALSE;
+    return TRUE;
 }
 
 static void draw_kid(GtkWidget *k, gpointer d) { gpointer *p = d; gtk_container_propagate_draw(GTK_CONTAINER(p[0]), k, p[1]); }
@@ -1319,7 +1377,8 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *fc, gpointer d) {
             panel_w = aw;
             preview_w = MAX(160, aw - pd.left - pd.right);
             pv_h = preview_w * 9 / 16;
-            gtk_fixed_move(GTK_FIXED(stage), panel, (mon_w - panel_w) / 2, panel_y);
+            panel_x = PANEL_X(panel_w);
+            gtk_fixed_move(GTK_FIXED(stage), panel, panel_x, panel_y);
             warm_n = 0;
         }
         if (h == warm_h && h > 1) warm_n++; else warm_n = 0;
@@ -1532,6 +1591,7 @@ static void read_cfg(void) {
     g_free(l_placeholder);
     l_placeholder = cfg_str("launcher", "placeholder", "Search apps, settings, commands\xe2\x80\xa6");
     l_idle_s = MAX(0, cfg_int("launcher", "idle_timeout_s", 120));
+    l_drag = cfg_bool("launcher", "draggable", TRUE);
 }
 
 static gboolean idle_check(gpointer d) {                     /* a launcher nobody uses closes by itself: the keyboard grab cannot get stuck */
@@ -1595,16 +1655,19 @@ void launcher_open(void) {
     dmenu_mode = FALSE;
     build_index();
     stage = gtk_fixed_new();
+    drag_dx = drag_dy = 0; dragging = FALSE;                      /* every launcher starts in the centre; a drag only lasts while it is open */
     panel_build();
     host = indicator_overlay_begin(stage, &mon_w, &mon_h, &rx0, &ry0, &row_w, &row_h);
-    panel_x = (mon_w - panel_w) / 2;
-    panel_y = mon_h * panel_top / 100;
+    panel_x = PANEL_X(panel_w);
+    panel_y = mon_h * panel_top / 100 + drag_dy;
     gtk_fixed_put(GTK_FIXED(stage), panel, panel_x, panel_y);
     fit_rows(TRUE);
     rtx = (mon_w - row_w) / 2;
     rty = panel_y + 10;
     g_signal_connect(host, "button-press-event", G_CALLBACK(on_press), NULL);
-    gtk_widget_add_events(host, GDK_BUTTON_PRESS_MASK);
+    g_signal_connect(host, "motion-notify-event", G_CALLBACK(on_drag_motion), NULL);
+    g_signal_connect(host, "button-release-event", G_CALLBACK(on_drag_release), NULL);
+    gtk_widget_add_events(host, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_BUTTON1_MOTION_MASK);
     gtk_widget_show_all(stage);
     l_morph = morph_ms() > 0;
     if (l_morph) {                                             /* the shape starts exactly where the indicator is */
@@ -1720,13 +1783,16 @@ static int standalone_run(void) {
     if (vis) gtk_widget_set_visual(host, vis);
     stage = gtk_fixed_new();
     gtk_container_add(GTK_CONTAINER(host), stage);
+    drag_dx = drag_dy = 0; dragging = FALSE;
     panel_build();
-    panel_x = (mon_w - panel_w) / 2;
-    panel_y = mon_h * panel_top / 100;
+    panel_x = PANEL_X(panel_w);
+    panel_y = mon_h * panel_top / 100 + drag_dy;
     gtk_fixed_put(GTK_FIXED(stage), panel, panel_x, panel_y);
     fit_rows(TRUE);
     g_signal_connect(host, "button-press-event", G_CALLBACK(on_press), NULL);
-    gtk_widget_add_events(host, GDK_BUTTON_PRESS_MASK);
+    g_signal_connect(host, "motion-notify-event", G_CALLBACK(on_drag_motion), NULL);
+    g_signal_connect(host, "button-release-event", G_CALLBACK(on_drag_release), NULL);
+    gtk_widget_add_events(host, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_BUTTON1_MOTION_MASK);
     gtk_widget_show_all(host);
     l_morph = morph_ms() > 0;
     if (l_morph) {                                             /* no indicator here: the shape starts as a thin line at the top of the panel */

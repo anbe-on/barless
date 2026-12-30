@@ -33,6 +33,11 @@ static const char DEFAULT_CONFIG[] =
 "dodge_ms=1200\n"
 "show_temp=true\n"
 "show_watts=true\n"
+"# network speed, two small lines like on Android (4 characters: 0.42 / MB/S). Download; upload instead when it is the bigger one (class .up on #net-val)\n"
+"# net_mode: auto (download, or upload when it is clearly bigger) | down | total\n"
+"show_net=false\n"
+"net_mode=auto\n"
+"net_interval=2\n"
 "# battery look: arrow (compact: the up/down triangle is filled & coloured by charge level; idle/full shows a dot)\n"
 "#               | square (the little square only) | both\n"
 "battery_style=arrow\n"
@@ -72,6 +77,7 @@ static const char DEFAULT_CONFIG[] =
 "radius=0\n"
 "# text placement: left | center | right\n"
 "clock_align=left\n"
+"# stats_align also takes spread: the stats share the width of the card in equal slices, each one centred\n"
 "stats_align=left\n"
 "button_align=left\n"
 "\n"
@@ -109,7 +115,11 @@ static const char DEFAULT_CONFIG[] =
 "halftone_fog=6\n"
 "halftone_sharp=0.0\n"
 "halftone_stagger=true\n"
-"# per section overrides: <section>.halftone_dot / _fog / _sharp / _stagger / _skip, e.g.  clock.halftone_dot=7\n"
+"# dot shape: circle | square | diamond, and its size at full coverage as a fraction of the step (0.1 .. 1.0)\n"
+"# (a square grid, no fog and big squares is the dot-matrix look: halftone_shape=square, halftone_stagger=false, halftone_fog=2, halftone_size=0.42)\n"
+"halftone_shape=circle\n"
+"halftone_size=0.57\n"
+"# per section overrides: <section>.halftone_dot / _fog / _sharp / _stagger / _skip / _shape / _size, e.g.  clock.halftone_dot=7\n"
 "\n"
 "# ---- reveal animation (runs inside barless, no compositor needed) ----\n"
 "# the card grows from its top-right corner to the bottom-left, then its content fades in element by element.\n"
@@ -165,6 +175,8 @@ static const char DEFAULT_CONFIG[] =
 "element_delay_ms=18\n"
 "# off = barless --launcher does nothing (the indicator and the card are untouched)\n"
 "enabled=true\n"
+"# drag the panel with the mouse (press on an empty part of it, e.g. beside the clock); double click there = back to the centre. Every new launcher starts in the centre\n"
+"draggable=true\n"
 "# inline = the indicator travels to the middle (one window). separate = the launcher is its own short-lived process,\n"
 "# nothing in it can ever affect the indicator (no travel animation). Use this while testing.\n"
 "mode=inline\n"
@@ -674,17 +686,20 @@ static void net_bytes(unsigned long long *rx, unsigned long long *tx) {
     fclose(f);
 }
 
-void net_read(double *down, double *up) {
-    static unsigned long long prx = 0, ptx = 0;
-    static gint64 pt = 0;
+/* one reader per consumer (slot 0: the card, slot 1: the indicator), so they never eat each other's counters */
+void net_read_slot(int slot, double *down, double *up) {
+    static unsigned long long prx[2], ptx[2];
+    static gint64 pt[2];
     unsigned long long rx, tx;
+    slot = slot ? 1 : 0;
     net_bytes(&rx, &tx);
     gint64 now = g_get_monotonic_time();
-    double dt = pt ? (now - pt) / 1e6 : 0;
-    *down = (dt > 0.01 && rx >= prx) ? (rx - prx) / dt : 0;     /* counters can shrink when a link vanishes */
-    *up   = (dt > 0.01 && tx >= ptx) ? (tx - ptx) / dt : 0;
-    prx = rx; ptx = tx; pt = now;
+    double dt = pt[slot] ? (now - pt[slot]) / 1e6 : 0;
+    *down = (dt > 0.01 && rx >= prx[slot]) ? (rx - prx[slot]) / dt : 0;     /* counters can shrink when a link vanishes */
+    *up   = (dt > 0.01 && tx >= ptx[slot]) ? (tx - ptx[slot]) / dt : 0;
+    prx[slot] = rx; ptx[slot] = tx; pt[slot] = now;
 }
+void net_read(double *down, double *up) { net_read_slot(0, down, up); }
 
 /* Fixed 8 chars: 4-char number (max 3 digits) + 4-char unit. */
 void fmt_speed(double bps, char *out, size_t len) {

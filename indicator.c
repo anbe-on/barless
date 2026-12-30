@@ -14,6 +14,11 @@
 #include <time.h>
 
 static GtkWidget *win, *root, *row, *time_l, *temp_l, *bat_da, *arrow_l, *watts_l;
+static GtkWidget *net_da;                 /* #net: the speed, two small lines that together are no taller than one line of text */
+static char net_vs[16] = "0.00";
+static const char *net_us = "KB/S";
+static int net_mode = 0;                 /* 0 auto, 1 down, 2 total */
+static gboolean net_up = FALSE;
 static int m_top, m_right, shift_px, shift_ix = 0;
 static gboolean dodge_on, dodged = FALSE;
 static int dodge_ms;
@@ -234,6 +239,94 @@ static gboolean clock_tick(gpointer d) {
     long ms = (60 - ts.tv_sec % 60) * 1000L - ts.tv_nsec / 1000000L + 30;
     g_timeout_add(ms, clock_tick, NULL);
     return G_SOURCE_REMOVE;
+}
+
+/* both lines are laid out by their ink (the digits / capitals themselves), so the pair is as tall as ~one line of the clock */
+static PangoLayout *net_layout(GtkWidget *w, const char *t, double scale) {
+    PangoLayout *l = gtk_widget_create_pango_layout(w, t);
+    PangoAttrList *al = pango_attr_list_new();
+    pango_attr_list_insert(al, pango_attr_scale_new(scale));
+    pango_layout_set_attributes(l, al);
+    pango_attr_list_unref(al);
+    return l;
+}
+#define NET_SC_VAL 0.82
+#define NET_SC_UNIT 0.54
+static gboolean net_draw(GtkWidget *w, cairo_t *cr, gpointer d) {
+    (void)d;
+    int W = gtk_widget_get_allocated_width(w), H = gtk_widget_get_allocated_height(w);
+    GtkStyleContext *sc = gtk_widget_get_style_context(w);
+    GdkRGBA c;
+    gtk_style_context_get_color(sc, gtk_style_context_get_state(sc), &c);
+    PangoRectangle iv, ilog, iu, ulog;
+    PangoLayout *lv = NULL, *lu = NULL;
+    int gap = 1;
+    double f = 1.0;
+    for (int pass = 0; pass < 6; pass++) {                   /* never cut: shrink both lines until their ink fits the height we got */
+        if (lv) { g_object_unref(lv); g_object_unref(lu); }
+        lv = net_layout(w, net_vs, NET_SC_VAL * f);
+        lu = net_layout(w, net_us, NET_SC_UNIT * f);
+        pango_layout_get_pixel_extents(lv, &iv, &ilog);
+        pango_layout_get_pixel_extents(lu, &iu, &ulog);
+        int tot = iv.height + gap + iu.height;
+        if (tot <= H - 2) break;
+        f *= MAX(0.6, (double)(H - 2) / tot);
+    }
+    double y0 = (H - (iv.height + gap + iu.height)) / 2.0;
+    gdk_cairo_set_source_rgba(cr, &c);
+    cairo_move_to(cr, (W - ilog.width) / 2.0, y0 - iv.y);
+    pango_cairo_show_layout(cr, lv);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha * 0.7);        /* the unit a little dimmer */
+    cairo_move_to(cr, (W - ulog.width) / 2.0, y0 + iv.height + gap - iu.y);
+    pango_cairo_show_layout(cr, lu);
+    g_object_unref(lv); g_object_unref(lu);
+    return TRUE;
+}
+
+/* ---- network speed, two small lines: "0.42" over "MB/S". 4 characters, decimal units: <100 KB/s in KB/S, then MB/S, then GB/S ---- */
+static void net_fmt(double bps, char *val, size_t vl, const char **unit) {
+    double kb = bps / 1000.0;
+    if (kb < 99.95) {
+        *unit = "KB/S";
+        if (kb < 9.995) snprintf(val, vl, "%.2f", kb); else snprintf(val, vl, "%.1f", kb);
+        return;
+    }
+    double mb = kb / 1000.0;
+    if (mb < 999.5) {
+        *unit = "MB/S";
+        if (mb < 9.995) snprintf(val, vl, "%.2f", mb);
+        else if (mb < 99.95) snprintf(val, vl, "%.1f", mb);
+        else snprintf(val, vl, "%.0f", mb);
+        return;
+    }
+    *unit = "GB/S";
+    snprintf(val, vl, "%.2f", mb / 1000.0);
+}
+
+static gboolean net_tick(gpointer d) {
+    (void)d;
+    double down = 0, up = 0;
+    net_read_slot(1, &down, &up);
+    double v = down;
+    gboolean show_up = FALSE;
+    if (net_mode == 2) v = down + up;
+    else if (net_mode == 0 && up > down * 2.0 && up > 2000.0) { v = up; show_up = TRUE; }   /* upload only when it clearly leads */
+    char b[16];
+    const char *unit;
+    net_fmt(v, b, sizeof b, &unit);
+    if (strcmp(b, net_vs) || unit != net_us) {
+        snprintf(net_vs, sizeof net_vs, "%s", b);
+        net_us = unit;
+        gtk_widget_queue_draw(net_da);
+    }
+    if (show_up != net_up) {
+        net_up = show_up;
+        GtkStyleContext *sc = gtk_widget_get_style_context(net_da);
+        if (show_up) { gtk_style_context_add_class(sc, "up"); gtk_style_context_remove_class(sc, "down"); }
+        else { gtk_style_context_remove_class(sc, "up"); gtk_style_context_add_class(sc, "down"); }
+        gtk_widget_set_tooltip_text(net_da, show_up ? "Network: upload" : net_mode == 2 ? "Network: download + upload" : "Network: download");
+    }
+    return G_SOURCE_CONTINUE;
 }
 
 static gboolean sensor_tick(gpointer d) {
@@ -607,6 +700,13 @@ int indicator_run(void) {
     dodge_ms = MAX(200, cfg_int("indicator", "dodge_ms", 1200));
     show_temp = cfg_bool("indicator", "show_temp", TRUE);
     show_watts = cfg_bool("indicator", "show_watts", TRUE);
+    gboolean show_net = cfg_bool("indicator", "show_net", FALSE);
+    {
+        char *nm = cfg_str("indicator", "net_mode", "auto");
+        net_mode = !g_ascii_strcasecmp(nm, "down") ? 1 : !g_ascii_strcasecmp(nm, "total") ? 2 : 0;
+        g_free(nm);
+    }
+    int net_every = CLAMP(cfg_int("indicator", "net_interval", 2), 1, 10);
     {   /* battery_style: arrow (default, compact: the arrow carries the colour) | square | both */
         char *bs = cfg_str("indicator", "battery_style", "arrow");
         bat_square = !g_ascii_strcasecmp(bs, "square") || !g_ascii_strcasecmp(bs, "both");
@@ -713,6 +813,11 @@ int indicator_run(void) {
     g_signal_connect_after(bat_da, "draw", G_CALLBACK(bat_draw), NULL);
     gtk_box_pack_start(GTK_BOX(row), time_l, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), temp_l, FALSE, FALSE, 0);
+    net_da = gtk_drawing_area_new();                        /* #net, .up when it shows the upload */
+    gtk_widget_set_name(net_da, "net");
+    gtk_widget_set_no_show_all(net_da, TRUE);
+    g_signal_connect(net_da, "draw", G_CALLBACK(net_draw), NULL);
+    gtk_box_pack_start(GTK_BOX(row), net_da, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), bat_da, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), arrow_l, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), watts_l, FALSE, FALSE, 0);
@@ -737,6 +842,28 @@ int indicator_run(void) {
     sensor_tick(NULL);
     clock_tick(NULL);
     g_timeout_add_seconds(interval, sensor_tick, NULL);
+    if (show_net) {
+        {   /* default look: the colour of the clock, 5px beside it. style.css wins: #net { color: ...; margin: ...; font-size: ... }  #net.up { ... } */
+            GdkRGBA c;
+            GtkStyleContext *tc = gtk_widget_get_style_context(time_l);
+            gtk_style_context_get_color(tc, GTK_STATE_FLAG_NORMAL, &c);
+            char css[200];
+            g_snprintf(css, sizeof css, "#net { color: rgba(%d,%d,%d,%.2f); margin: 0 5px; }",
+                       (int)(c.red * 255), (int)(c.green * 255), (int)(c.blue * 255), c.alpha);
+            GtkCssProvider *np = gtk_css_provider_new();
+            gtk_css_provider_load_from_data(np, css, -1, NULL);
+            gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(np), GTK_STYLE_PROVIDER_PRIORITY_USER - 2);
+            g_object_unref(np);
+            PangoLayout *pl = net_layout(net_da, "0.00", NET_SC_VAL);   /* width of four digits in the indicator font */
+            int pw = 0, ph = 0;
+            pango_layout_get_pixel_size(pl, &pw, &ph);
+            g_object_unref(pl);
+            gtk_widget_set_size_request(net_da, pw + 2, 1);   /* height: whatever the row gives it */
+        }
+        gtk_widget_show(net_da);
+        net_tick(NULL);                                       /* first call only primes the counters */
+        g_timeout_add_seconds(net_every, net_tick, NULL);
+    }
     if (shift_every > 0 && shift_px > 0) g_timeout_add_seconds(shift_every, shift_tick, NULL);
 
     /* the card (and the tray watcher, so tray apps keep a stable owner) lives in this one process */

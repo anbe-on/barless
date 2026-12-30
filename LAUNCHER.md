@@ -76,6 +76,27 @@ the top right, the card's elements fade in one by one, then the search box and t
 - Maths shows a `= result` row on top; Enter copies it. No units or currencies.
 - Both are plain text work at the moment you type: nothing runs in the background.
 
+## Moving the launcher
+
+It opens in the centre. Press the left button on an empty part of the panel (beside the clock, between the rows of stats) and drag it; a double click on an empty part puts it back in the centre. The next time it opens it is in the centre again; a drag only lasts while it is open. `[launcher] draggable=false` turns it off.
+
+## Network speed in the indicator
+
+`[indicator] show_net=true` adds two small lines beside the temperature, like Android: the speed over its unit (`0.42` / `MB/S`), four characters wide, no taller than the clock. KB/S below 100 KB/s, then MB/S, then GB/S.
+`net_mode=auto` shows the download, or the upload when it is more than twice the download (and above 2 KB/s); the widget then gets the class `.up`. `down` = download only, `total` = both added. `net_interval` is the refresh in seconds (default 2).
+Style it in style.css: `#net { color: ...; margin: 0 5px; }` and `#net.up { color: ...; }`. The font size follows the indicator's `font-size`.
+
+## Filter by kind: `@`
+
+Start the search with `@kind` to see only that kind of entry, then a space and the rest of the search:
+
+    @app fire        apps only
+    @setting wifi    settings only (the menu entries, including the Theme / Background pickers)
+    @command btop    programs from `bin_dirs` only (also @cmd, @program, @bin). If `[launcher] bin_dirs` is only the omarchy folder, only omarchy-* programs exist; use `bin_dirs=$PATH` for everything
+
+A prefix of the word is enough (`@a`, `@s`, `@c`), and `@cmd`, `@apps`, `@commands` work too. `@app` alone lists every app. An unknown word (`@zzz`) is searched as plain text.
+With a filter on, the calculator and the `>` runner rows are off. No extra memory: it is one check in the search loop.
+
 ## Styling
 
 Static looks are CSS (`~/.config/barless/style.css`): the four corner dots and the dots between rows
