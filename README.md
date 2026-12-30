@@ -47,3 +47,7 @@ Removed (ignored): `date_*`, `key_align`, `value_align`, `panel_fill`, `movable`
 
 `main.c` args · `common.c` config + defaults + sensors · `indicator.c` the window, indicator, Hyprland events, expand/collapse ·
 `card.c` card sections, halftone, sliders, animation · `tray.c` StatusNotifier host.
+
+## License
+
+MIT. See `LICENSE`.
